@@ -442,8 +442,9 @@ def compress(
 
     Search graphs: when find_optimal_epsilon / find_optimal_pruning runs and
     save_report=True, that search's graph is saved right after the search
-    finishes — epsilon_landscape_path (CQI vs epsilon, accuracy vs size, the
-    ternary refinement path, top candidates) and pruning_search_path (CQI and
+    finishes — epsilon_landscape_path (every evaluated epsilon on one CQI curve:
+    the anchors plus the numbered refinement points; accuracy vs size; top
+    candidates) and pruning_search_path (CQI and
     accuracy/size vs pruning ratio, the max-ratio grid, top candidates) — and
     its absolute path is returned on CompressionResult.epsilon_landscape_path /
     .pruning_search_path. They are None when that search didn't run,
@@ -2075,8 +2076,9 @@ def plot_epsilon_landscape(
     """
     Render the LRF epsilon search landscape.
 
-    Shows CQI scores across epsilon values, accuracy vs size tradeoff,
-    the binary search convergence path, and the top 3 candidate epsilons.
+    Three panels: every evaluated epsilon on one CQI curve (the anchors plus the
+    numbered ternary-search refinement evaluations, joined in epsilon order),
+    accuracy vs size across them, and the top 3 candidate epsilons.
 
     compress() calls this automatically after the epsilon search when
     find_optimal_epsilon=True and save_report=True (the path comes back as

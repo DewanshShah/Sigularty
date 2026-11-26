@@ -554,12 +554,14 @@ renderers (they never run a model or a search), and take what the search returne
 | `epsilon_landscape.png` | `plot_epsilon_landscape` | `python main.py` after the epsilon search; `compress()` when `find_optimal_epsilon=True` and `save_report=True` |
 | `pruning_search.png` | `plot_pruning_search` | `compress()` when `find_optimal_pruning=True` and `save_report=True`. `python main.py` does not draw it yet. |
 
-**Epsilon landscape** - four panels:
-1. CQI vs ε at the five anchors, a cubic spline through them, and a star at the chosen ε.
-2. Accuracy and size across the anchors (dual axis).
-3. Ternary search path - every refinement evaluation, numbered in evaluation order,
-   over a faint copy of the spline.
-4. Top 3 candidates by CQI, annotated with accuracy / size / score.
+**Epsilon landscape** - three panels:
+1. CQI landscape (full width): every epsilon the search evaluated, on one curve - the
+   five anchors (circles) and the ternary refinement evaluations (diamonds, numbered
+   in evaluation order), joined in ε order by a dashed line. The ε range the
+   refinement sampled is shaded, and a star marks the chosen ε.
+2. Accuracy and size across every evaluated ε (dual axis). Latency, the third CQI
+   factor, is not drawn.
+3. Top 3 candidates by CQI, annotated with accuracy / size / score.
 
 **Pruning search** - four panels:
 1. CQI vs global pruning ratio: the ratio anchors (circles) and the ternary
@@ -580,8 +582,8 @@ height on a range nobody can act on. Instead the useful range stays linear: a tr
 whose CQI is below the axis floor (`-0.35 ×` the best score in that panel, with the
 best score taken as at least 1.0) is pinned to the bottom of the axis, drawn as a
 red-edged triangle, and the legend gives its true CQI (or the range, if there are
-several). The epsilon landscape also skips its cubic spline in that case -
-interpolating across a cliff of that size rings wildly and says nothing.
+several). The dashed line through the epsilon landscape is a plain polyline over the
+pinned values, so it never interpolates across a cliff of that size.
 
 **What is plotted.** Every trial in the search's cache file, including trials from
 earlier runs that share it - delete the cache file (see the CQI cache note under

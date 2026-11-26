@@ -25,12 +25,12 @@ Design rules:
 
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from scipy.interpolate import CubicSpline   # only scipy import in this file
 # Use GridSpec with height_ratios
 from matplotlib.gridspec import GridSpec
 import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+import matplotlib.patheffects as patheffects
 import numpy as np
 import torch
 from torch import nn
@@ -277,56 +277,70 @@ def plot_epsilon_landscape(
     save_path: str = 'epsilon_landscape.png',
 ) -> None:
     """
-    Render a 4-panel visualisation of the LRF epsilon search results.
+    Render a 3-panel visualisation of the LRF epsilon search results.
 
     This function is purely a renderer — it never runs a model or calls any
     search algorithm.  All data is supplied by find_optimal_epsilon_smart()
     in optimization.py.
 
     Panels:
-      1 (top-left)    — CQI Landscape: anchor points + cubic spline.
-      2 (top-right)   — Anchor Points Accuracy vs Size: dual-axis line chart.
-      3 (bottom-left) — Ternary Search Path: spline background + evaluated points.
-      4 (bottom-right)— Top 3 Candidates: horizontal bar chart.
+      1 (top, full width) — CQI landscape: EVERY epsilon the search evaluated,
+                            on one curve.  The anchors (circles) sample the
+                            whole range; the refinement evaluations (diamonds,
+                            numbered in the order they ran) sample densely
+                            around the best anchor.  All points are joined in
+                            epsilon order — that line IS the landscape — and the
+                            epsilon range the refinement covered is shaded.
+      2 (bottom-left)     — Accuracy and size across every evaluated epsilon
+                            (dual axis), so a CQI dip can be traced to the
+                            accuracy collapse or the size change behind it.
+      3 (bottom-right)    — Top 3 candidates by CQI, annotated with accuracy,
+                            size and score.
+
+    Releases up to 1.1.3 drew the anchors and the refinement path as two
+    separate panels that plotted the same quantity (CQI against epsilon) at two
+    zoom levels, and drew no line through the points.  They are one panel now.
+
+    A trial whose CQI is far below zero (past the accuracy budget CQI falls
+    away exponentially: -1e8, -1e40, ...) would flatten every other point, so
+    it is pinned to the bottom of the axis, drawn as a red-edged triangle, and
+    its true CQI is given in the legend.
 
     Args:
         results:           Dict returned by find_optimal_epsilon_smart():
                            {str(round(epsilon, 4)): {accuracy, size_mb, score, phase}}.
                            May also contain a 'warning' key (str) which is filtered out.
-        search_history:    Ordered list of evaluation dicts with 'phase' labels.
+        search_history:    Ordered list of evaluation dicts with 'phase' labels
+                           (used to number the refinement evaluations).
         optimal_epsilon:   Best epsilon found, or None if no viable epsilon existed.
-        baseline_accuracy: Original model accuracy % (used for Panel 2 reference).
-        baseline_size:     Original model size in MB (used for Panel 2 reference).
+        baseline_accuracy: Original model accuracy %.  Accepted so existing callers
+                           keep working; not drawn.
+        baseline_size:     Original model size in MB.  Same: accepted, not drawn.
         save_path:         Destination file path for the PNG.
     """
 
-    # ── Extract anchor and ternary-refinement data ─────────────────────────────
-    # Filter out the optional 'warning' key and any non-dict entries
-    valid_results: List[Tuple[float, dict]] = [
-        (float(k), v)
-        for k, v in results.items()
-        if k != 'warning' and isinstance(v, dict) and 'score' in v
-    ]
-    valid_results.sort(key=lambda x: x[0])   # sort by epsilon ascending
-
-    anchor_entries = [
-        (eps, r) for eps, r in valid_results if r.get('phase') == 'anchor'
-    ]
-    anchor_entries.sort(key=lambda x: x[0])
-
-    anchor_eps    = [e for e, _ in anchor_entries]
-    anchor_scores = [r['score']    for _, r in anchor_entries]
-    anchor_accs   = [r['accuracy'] for _, r in anchor_entries]
-    anchor_sizes  = [r['size_mb']  for _, r in anchor_entries]
+    # ── Every evaluated epsilon, in epsilon order ─────────────────────────────
+    # Filters out the optional 'warning' key and any non-dict entries.
+    valid_results = sorted(
+        (
+            (float(k), v)
+            for k, v in results.items()
+            if k != 'warning' and isinstance(v, dict) and 'score' in v
+        ),
+        key=lambda x: x[0],
+    )
+    xs        = [e for e, _ in valid_results]
+    raw       = [r['score'] for _, r in valid_results]
+    is_anchor = [r.get('phase') == 'anchor' for _, r in valid_results]
 
     # The refinement phase of find_optimal_epsilon_smart is a TERNARY search
-    # (_ternary_search labels its history entries 'ternary'). This used to
-    # filter on 'binary', which never matched, so panel 3 always claimed the
-    # search had converged on the anchors. 'binary' is still accepted so
-    # histories saved before the switch keep plotting.
-    ternary_evals = [
-        entry for entry in search_history if entry.get('phase') in ('ternary', 'binary')
-    ]
+    # (_ternary_search labels its history entries 'ternary'); 'binary' is still
+    # accepted so histories saved before the switch keep plotting.  The order
+    # the refinement ran in is the number drawn next to each diamond.
+    tern_rank: dict = {}
+    for entry in search_history:
+        if entry.get('phase') in ('ternary', 'binary') and 'epsilon' in entry:
+            tern_rank.setdefault(round(float(entry['epsilon']), 4), len(tern_rank) + 1)
 
     # Top-3 candidates ranked by score descending
     all_ranked = sorted(valid_results, key=lambda x: x[1]['score'], reverse=True)
@@ -334,10 +348,7 @@ def plot_epsilon_landscape(
 
     # Detect tie-break: top-2 scores within 5% and optimal is the lower-eps one
     tie_broken = False
-    if (
-        optimal_epsilon is not None
-        and len(all_ranked) >= 2
-    ):
+    if optimal_epsilon is not None and len(all_ranked) >= 2:
         s0 = all_ranked[0][1]['score']
         s1 = all_ranked[1][1]['score']
         if s0 > 0 and abs(s0 - s1) / s0 < 0.05:
@@ -345,220 +356,175 @@ def plot_epsilon_landscape(
             if abs(all_ranked[0][0] - optimal_epsilon) > 1e-5:
                 tie_broken = True   # optimal is NOT the highest-score entry
 
-    # One over-compressed anchor can score -1e8 or far lower (see _score_clip).
-    # The cubic spline is skipped then: interpolating across a cliff of that
-    # size is meaningless and rings wildly.
+    # One over-compressed trial can score -1e8 or far lower (see _score_clip),
+    # so off-scale scores are pinned to an axis floor and flagged instead.
     _opt_entry  = (results.get(str(round(optimal_epsilon, 4)), {})
                    if optimal_epsilon is not None else {})
     _opt_scores = [_opt_entry['score']] if 'score' in _opt_entry else []
-    anchor_clip = _score_clip(anchor_scores + _opt_scores)
-
-    # ── Build cubic spline through anchor points ──────────────────────────────
-    spline        = None
-    x_spline      = None
-    y_spline      = None
-    if len(anchor_eps) >= 4 and anchor_clip is None:
-        try:
-            spline   = CubicSpline(anchor_eps, anchor_scores)
-            x_spline = np.linspace(min(anchor_eps), max(anchor_eps), 300)
-            y_spline = spline(x_spline)
-        except Exception:
-            spline = None   # degrade gracefully if scipy fails
+    clip        = _score_clip(raw + _opt_scores)
+    shown, off  = _pin_scores(raw, clip)
 
     # ── Figure setup ─────────────────────────────────────────────────────────
-    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+    fig = plt.figure(figsize=(16, 12))
     fig.patch.set_facecolor('#f8f9fa')
+    gs  = GridSpec(2, 2, figure=fig)
+    ax1 = fig.add_subplot(gs[0, :])    # CQI landscape — full width
+    ax2 = fig.add_subplot(gs[1, 0])    # accuracy vs size
+    ax3 = fig.add_subplot(gs[1, 1])    # top 3 candidates
 
     title = "Epsilon Landscape — LRF Compression Quality Index Search"
     if optimal_epsilon is None:
-        title += "\n(no viable epsilon found — CQI < 0.5)"
+        title += "\n(no viable epsilon found — best CQI < 1.0, or no trial succeeded)"
     fig.suptitle(title, fontsize=16, fontweight='bold', y=0.98)
 
     # colour constants matching the existing compression report palette
-    BLUE     = '#3498db'
-    GREEN    = '#2ecc71'
-    RED      = '#e74c3c'
-    ORANGE   = '#f39c12'
-    GREY_MID = '#bdc3c7'
-    DARK     = '#2c3e50'
-    GOLD     = '#FFD700'
-    SILVER   = '#C0C0C0'
-    BRONZE   = '#CD7F32'
+    BLUE      = '#3498db'
+    GREEN     = '#2ecc71'
+    RED       = '#e74c3c'
+    ORANGE    = '#f39c12'
+    ORANGE_DK = '#b9770e'
+    DARK      = '#2c3e50'
+    GOLD      = '#FFD700'
+    SILVER    = '#C0C0C0'
+    BRONZE    = '#CD7F32'
 
     # =========================================================================
-    # PANEL 1 — CQI Landscape
+    # PANEL 1 — CQI landscape: every evaluated epsilon, one curve
     # =========================================================================
-    ax1 = axes[0, 0]
 
-    # Cubic spline interpolation (dashed, drawn only within anchor range)
-    if spline is not None:
-        ax1.plot(x_spline, y_spline, linestyle='--', color=BLUE, alpha=0.5,
-                 linewidth=1.5, label='Interpolated curve')
+    # The epsilon range the refinement phase sampled, shaded so the dense
+    # cluster of diamonds reads as "zoomed in here" rather than a second plot.
+    refine_x = [x for x, a in zip(xs, is_anchor) if not a]
+    if len(refine_x) >= 2:
+        ax1.axvspan(min(refine_x), max(refine_x), color=ORANGE, alpha=0.08,
+                    label='Refinement range')
+
+    # The landscape itself: every evaluated point, joined in epsilon order.
+    if len(xs) >= 2:
+        ax1.plot(xs, shown, linestyle='--', color=BLUE, alpha=0.5,
+                 linewidth=1.5, label='Evaluated landscape')
 
     # Horizontal baseline at score = 1.0 (no improvement over original)
     ax1.axhline(1.0, color='grey', linestyle='--', linewidth=1.5, alpha=0.7,
                 label='No improvement (CQI=1.0)')
 
-    # Anchor scatter points.  Anchors whose CQI is below the axis floor are
-    # pinned to it and drawn as red-edged triangles (true value in the legend).
-    shown_scores, off_scale = _pin_scores(anchor_scores, anchor_clip)
-    if spline is None and len(anchor_eps) >= 2:
-        # No cubic spline (fewer than 4 anchors, or an anchor is off-scale):
-        # join the anchors with straight segments so the trend is still visible.
-        ax1.plot(anchor_eps, shown_scores, linestyle='--', color=BLUE, alpha=0.5,
-                 linewidth=1.5, label='Anchor trend')
-    ax1.scatter(anchor_eps, shown_scores,
-                s=110, color=BLUE, edgecolors='black', zorder=5,
-                label='Anchor points')
-    _mark_off_scale(ax1, anchor_eps, shown_scores, anchor_scores, off_scale, BLUE)
+    a_idx = [i for i, a in enumerate(is_anchor) if a]
+    r_idx = [i for i, a in enumerate(is_anchor) if not a]
 
-    # Annotate each anchor with its epsilon value (above the point)
-    for eps, shown in zip(anchor_eps, shown_scores):
-        ax1.annotate(
-            f'ε={eps:.2f}',
-            xy=(eps, shown),
-            xytext=(0, 9),
-            textcoords='offset points',
-            fontsize=8, color=DARK, ha='center',
-        )
+    if a_idx:
+        ax1.scatter([xs[i] for i in a_idx], [shown[i] for i in a_idx],
+                    s=110, color=BLUE, edgecolors='black', zorder=5,
+                    label='Anchors')
+        for i in a_idx:
+            lbl = ax1.annotate(f'ε={xs[i]:.2f}', xy=(xs[i], shown[i]),
+                               xytext=(0, 9), textcoords='offset points',
+                               fontsize=8, color=DARK, ha='center', zorder=12)
+            lbl.set_path_effects([patheffects.withStroke(linewidth=2.5, foreground='white')])
+
+    if r_idx:
+        ax1.scatter([xs[i] for i in r_idx], [shown[i] for i in r_idx],
+                    marker='D', s=80, color=ORANGE, edgecolors='black', zorder=6,
+                    label='Refinement evaluations (numbered in order)')
+        # The ternary search converges geometrically, so its last evaluations
+        # sit almost on top of each other near the optimum.  Each number is put
+        # on the side AWAY from its nearest neighbour in epsilon (above if that
+        # neighbour is lower, below if it is higher), so it stays next to its
+        # own marker instead of drifting toward the crowd; a white halo keeps
+        # it readable where a marker or the line still touches it.  Points
+        # pinned to the axis floor always label upward (no room below them).
+        def _label_above(i: int) -> bool:
+            if off[i]:
+                return True
+            nbrs = [j for j in (i - 1, i + 1) if 0 <= j < len(xs)]
+            if not nbrs:
+                return True
+            j = min(nbrs, key=lambda j: abs(xs[j] - xs[i]))
+            return shown[j] <= shown[i]
+
+        for i in r_idx:
+            n = tern_rank.get(round(xs[i], 4))
+            if n is None:
+                continue
+            above  = _label_above(i)
+            is_opt = optimal_epsilon is not None and abs(xs[i] - optimal_epsilon) < 1e-9
+            dy     = (15 if above else -22) if is_opt else (9 if above else -17)   # clear the star
+            lbl = ax1.annotate(str(n), xy=(xs[i], shown[i]),
+                               xytext=(0, dy), textcoords='offset points',
+                               fontsize=8, color=ORANGE_DK, fontweight='bold',
+                               ha='center', zorder=12)
+            lbl.set_path_effects([patheffects.withStroke(linewidth=2.5, foreground='white')])
+
+    # Triangles over every point that was pinned to the axis floor; the legend
+    # entry carries their true CQI range.
+    _mark_off_scale(ax1, xs, shown, raw, off, BLUE)
 
     # Optimal epsilon star
-    if optimal_epsilon is not None:
-        opt_key   = str(round(optimal_epsilon, 4))
-        opt_score = results.get(opt_key, {}).get('score', 0.0)
-        if opt_score == 0.0 and spline is not None:
-            opt_score = float(spline(optimal_epsilon))
-        if anchor_clip is not None:
-            opt_score = max(opt_score, anchor_clip.floor)
+    if optimal_epsilon is not None and 'score' in _opt_entry:
+        opt_score = _opt_entry['score']
+        if clip is not None:
+            opt_score = max(opt_score, clip.floor)
         ax1.scatter([optimal_epsilon], [opt_score],
                     marker='*', s=260, color='red', edgecolors='darkred',
                     zorder=10, label=f'Optimal ε={optimal_epsilon:.2f}')
 
-    if anchor_clip is not None:
-        ax1.set_ylim(*anchor_clip.limits)
+    if clip is not None:
+        ax1.set_ylim(*clip.limits)
+    else:
+        _lo, _hi = ax1.get_ylim()           # headroom for the labels above/below points
+        ax1.set_ylim(_lo - 0.04 * (_hi - _lo), _hi + 0.08 * (_hi - _lo))
     ax1.set_xlabel('Epsilon (ε)', fontweight='bold')
     ax1.set_ylabel('CQI (Compression Quality Index)', fontweight='bold')
-    ax1.set_title('Compression Quality Index (CQI) Landscape', fontweight='bold', fontsize=12)
+    ax1.set_title('CQI Landscape — every evaluated ε', fontweight='bold', fontsize=12)
     ax1.grid(alpha=0.3)
-    ax1.legend(loc='best', fontsize=8, markerscale=0.6, framealpha=0.85)
+    ax1.legend(loc='best', ncol=2, fontsize=8, markerscale=0.6, framealpha=0.85)
 
     # =========================================================================
-    # PANEL 2 — Anchor Points: Accuracy vs Size (dual axis)
+    # PANEL 2 — Accuracy vs size across every evaluated epsilon (dual axis)
     # =========================================================================
-    ax2   = axes[0, 1]
     ax2_r = ax2.twinx()
+    accs  = [r['accuracy'] for _, r in valid_results]
+    sizes = [r['size_mb']  for _, r in valid_results]
 
-    line_acc, = ax2.plot(anchor_eps, anchor_accs,
-                         color=GREEN, marker='o', linewidth=2, markersize=7,
+    line_acc, = ax2.plot(xs, accs,
+                         color=GREEN, marker='o', linewidth=2, markersize=5,
                          label='Accuracy (%)')
-    line_size, = ax2_r.plot(anchor_eps, anchor_sizes,
-                            color=RED, marker='s', linewidth=2, markersize=7,
+    line_size, = ax2_r.plot(xs, sizes,
+                            color=RED, marker='s', linewidth=2, markersize=5,
                             linestyle='--', label='Size (MB)')
-
+    handles = [line_acc, line_size]
     if optimal_epsilon is not None:
-        vline = ax2.axvline(optimal_epsilon, color='grey', linestyle='--',
-                            linewidth=1.5, alpha=0.6,
-                            label=f'Optimal ε={optimal_epsilon:.2f}')
-    else:
-        vline = None
+        handles.append(ax2.axvline(optimal_epsilon, color='grey', linestyle='--',
+                                   linewidth=1.5, alpha=0.6,
+                                   label=f'Optimal ε={optimal_epsilon:.2f}'))
 
     ax2.set_xlabel('Epsilon (ε)', fontweight='bold')
     ax2.set_ylabel('Accuracy (%)', color=GREEN, fontweight='bold')
     ax2_r.set_ylabel('Size (MB)',  color=RED,   fontweight='bold')
-    ax2.set_title('Anchor Points — Accuracy vs Size', fontweight='bold', fontsize=12)
+    ax2.set_title('Accuracy vs Size — every evaluated ε', fontweight='bold', fontsize=12)
     ax2.grid(alpha=0.3)
-
-    # Combine legend handles from both axes
-    handles = [line_acc, line_size]
-    if vline is not None:
-        handles.append(vline)
-    ax2.legend(handles=handles, loc='lower right', fontsize=8, framealpha=0.85)
+    # Legend on the twin (top) axis so it is drawn above both lines.
+    ax2_r.legend(handles=handles, loc='lower right', fontsize=8, framealpha=0.85)
 
     # =========================================================================
-    # PANEL 3 — Ternary Search Path
+    # PANEL 3 — Top 3 Candidates (horizontal bar chart, best at top)
     # =========================================================================
-    ax3 = axes[1, 0]
-
-    if len(ternary_evals) == 0:
-        # No ternary refinement iterations were needed (search converged on anchor points)
-        ax3.text(0.5, 0.5,
-                 "Search converged on\nanchor points\n\nNo ternary refinement iterations needed",
-                 fontsize=14, color='#7f8c8d', ha='center', va='center',
-                 transform=ax3.transAxes)
-        ax3.set_title('Ternary Search Path', fontweight='bold', fontsize=12)
-    else:
-        # Cubic spline as a light landscape reference
-        if spline is not None and x_spline is not None:
-            ax3.plot(x_spline, y_spline, color=GREY_MID, alpha=0.4,
-                     linewidth=2, label='Landscape')
-
-        # Ternary refinement evaluation points, numbered in evaluation order
-        ternary_eps     = [e['epsilon'] for e in ternary_evals]
-        ternary_scores  = [e['score']   for e in ternary_evals]
-        tern_clip       = _score_clip(ternary_scores + _opt_scores)
-        shown_tern, off_tern = _pin_scores(ternary_scores, tern_clip)
-
-        # Thin line through the evaluations in epsilon order: the landscape the
-        # refinement actually sampled (the numbers give the order it ran in).
-        _order = sorted(range(len(ternary_eps)), key=lambda i: ternary_eps[i])
-        ax3.plot([ternary_eps[i] for i in _order], [shown_tern[i] for i in _order],
-                 linestyle='--', color=ORANGE, alpha=0.45, linewidth=1.5)
-        ax3.scatter(ternary_eps, shown_tern,
-                    marker='D', s=90, color=ORANGE, edgecolors='black',
-                    zorder=5, label='Ternary search evaluations')
-        _mark_off_scale(ax3, ternary_eps, shown_tern, ternary_scores, off_tern, ORANGE)
-
-        for idx, (eps, shown) in enumerate(zip(ternary_eps, shown_tern), start=1):
-            ax3.annotate(
-                str(idx),
-                xy=(eps, shown),
-                xytext=(0, 8),
-                textcoords='offset points',
-                fontsize=8, color=ORANGE, fontweight='bold', ha='center',
-            )
-
-        # Optimal epsilon star
-        if optimal_epsilon is not None:
-            opt_key   = str(round(optimal_epsilon, 4))
-            opt_score = results.get(opt_key, {}).get('score', 0.0)
-            if opt_score == 0.0 and spline is not None:
-                opt_score = float(spline(optimal_epsilon))
-            if tern_clip is not None:
-                opt_score = max(opt_score, tern_clip.floor)
-            ax3.scatter([optimal_epsilon], [opt_score],
-                        marker='*', s=260, color='red', edgecolors='darkred',
-                        zorder=10, label=f'Optimal ε={optimal_epsilon:.2f}')
-
-        if tern_clip is not None:
-            ax3.set_ylim(*tern_clip.limits)
-        ax3.set_xlabel('Epsilon (ε)', fontweight='bold')
-        ax3.set_ylabel('CQI', fontweight='bold')
-        ax3.set_title('Ternary Search Path', fontweight='bold', fontsize=12)
-        ax3.grid(alpha=0.3)
-        ax3.legend(loc='best', fontsize=8, markerscale=0.6, framealpha=0.85)
-
-    # =========================================================================
-    # PANEL 4 — Top 3 Candidates (horizontal bar chart, best at top)
-    # =========================================================================
-    ax4 = axes[1, 1]
-
     if len(top3) == 0:
-        ax4.text(0.5, 0.5, 'No candidates available.',
-                 ha='center', va='center', transform=ax4.transAxes, fontsize=12)
-        ax4.set_title('Top 3 Candidates', fontweight='bold', fontsize=12)
+        ax3.text(0.5, 0.5, 'No candidates available.',
+                 ha='center', va='center', transform=ax3.transAxes, fontsize=12)
+        ax3.set_title('Top 3 Candidates', fontweight='bold', fontsize=12)
     else:
         rank_colors = [GOLD, SILVER, BRONZE]
 
         # Display order: reversed so that rank-1 (best) appears at the top of
         # the chart (highest y-index in barh)
-        top3_display = list(reversed(top3))          # [3rd, 2nd, 1st]
-        display_colors = list(reversed(rank_colors[:len(top3)]))  # [bronze, silver, gold]
-        y_indices = list(range(len(top3_display)))   # [0, 1, 2]
+        top3_display   = list(reversed(top3))                       # [3rd, 2nd, 1st]
+        display_colors = list(reversed(rank_colors[:len(top3)]))    # [bronze, silver, gold]
+        y_indices      = list(range(len(top3_display)))             # [0, 1, 2]
 
-        top3_scores = [r[1]['score'] for r in top3_display]
-        bar_clip    = _score_clip(top3_scores)
+        top3_scores  = [r[1]['score'] for r in top3_display]
+        bar_clip     = _score_clip(top3_scores)
         shown_bars, _ = _pin_scores(top3_scores, bar_clip)
-        bars = ax4.barh(
+        ax3.barh(
             y_indices,
             shown_bars,
             color=display_colors,
@@ -566,43 +532,40 @@ def plot_epsilon_landscape(
             edgecolor='black',
         )
 
-        ax4.set_yticks(y_indices)
-        ax4.set_yticklabels([f"ε={r[0]:.2f}" for r in top3_display])
+        ax3.set_yticks(y_indices)
+        ax3.set_yticklabels([f"ε={r[0]:.2f}" for r in top3_display])
 
-        # Annotate each bar at the right end with accuracy / size / score
-        x_max = max(r[1]['score'] for r in top3_display) if top3_display else 1.0
+        # Annotate each bar with accuracy / size / score — inside the axes, so
+        # a long label never spills over into the neighbouring panel.
         for y_pos, (eps, r) in zip(y_indices, top3_display):
             label = (f"{r['accuracy']:.1f}%  |  "
                      f"{r['size_mb']:.2f} MB  |  "
                      f"score={_fmt_score(r['score'])}")
-            # Inside the bar, so a long label never spills over into the
-            # neighbouring panel.
-            ax4.text(0.015, y_pos, label, transform=ax4.get_yaxis_transform(),
+            ax3.text(0.015, y_pos, label, transform=ax3.get_yaxis_transform(),
                      va='center', ha='left', fontsize=9, color=DARK)
 
         # Tie-break annotation on the winning bar
         if tie_broken and optimal_epsilon is not None:
-            # Find which y-position corresponds to the optimal epsilon
             for y_pos, (eps, _) in zip(y_indices, top3_display):
                 if abs(eps - optimal_epsilon) < 1e-5:
-                    ax4.text(0.0, y_pos + 0.3,
+                    ax3.text(0.0, y_pos + 0.3,
                              '← tie-break: lower ε chosen',
                              fontsize=8, color=RED, style='italic',
                              va='center')
                     break
 
         # Vertical baseline at score = 1.0
-        ax4.axvline(1.0, color='grey', linestyle='--', alpha=0.7,
+        ax3.axvline(1.0, color='grey', linestyle='--', alpha=0.7,
                     label='No improvement (CQI=1.0)')
 
         if bar_clip is not None:
-            ax4.set_xlim(*bar_clip.limits)
+            ax3.set_xlim(*bar_clip.limits)
         else:
-            ax4.set_xlim(left=0)
-        ax4.set_xlabel('CQI (Compression Quality Index)', fontweight='bold')
-        ax4.set_title('Top 3 Candidates', fontweight='bold', fontsize=12)
-        ax4.grid(axis='x', alpha=0.3)
-        ax4.legend(loc='lower right', fontsize=8)
+            ax3.set_xlim(left=0)
+        ax3.set_xlabel('CQI (Compression Quality Index)', fontweight='bold')
+        ax3.set_title('Top 3 Candidates', fontweight='bold', fontsize=12)
+        ax3.grid(axis='x', alpha=0.3)
+        ax3.legend(loc='lower right', fontsize=8)
 
     # ── Save ──────────────────────────────────────────────────────────────────
     plt.tight_layout(rect=[0, 0, 1, 0.96], pad=1.5, h_pad=2.5, w_pad=3.0)

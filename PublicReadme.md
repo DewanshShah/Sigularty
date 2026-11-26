@@ -141,23 +141,9 @@ one before GPTQ, quantization and KD) instead, so their `latency_speedup`,
 `compress()` to get real numbers.
 
 **Search graphs.** When `find_optimal_epsilon` or `find_optimal_pruning` runs and
-`save_report=True`, `compress()` saves that search's graph right after the search
-finishes and returns its absolute path:
-
-- `result.epsilon_landscape_path` — CQI vs epsilon with the optimum marked,
-  accuracy and size across the anchors, the ternary refinement path, and the top
-  candidates.
-- `result.pruning_search_path` — CQI vs pruning ratio, accuracy and size vs ratio
-  (accuracy budget shaded), the max-ratio grid, and the top candidates.
-
-A trial whose CQI is far below zero (the accuracy barrier falls away
-exponentially past the budget — `-1e8`, `-1e40`, ...) would flatten the rest of
-the plot, so it is pinned to the bottom of the axis, drawn as a red-edged
-triangle, and its true CQI is in the legend. Either path is `None` if that search
-didn't run, `save_report=False`, or there was nothing to plot; a rendering
-failure only prints a warning. Pick the file names with `epsilon_landscape_path=`
-and `pruning_search_path=`, or re-render from your own search results with
-`plot_epsilon_landscape(...)` / `plot_pruning_search(...)`.
+`save_report=True`, `compress()` also saves that search's graph and returns its path
+as `result.epsilon_landscape_path` / `result.pruning_search_path` — see
+[Search graphs](#search-graphs) for how to use and read them.
 
 `analyze()` returns an `AnalysisResult`: `size_mb`, `num_parameters`,
 `architecture_type` (`'cnn'` / `'transformer'` / `'hybrid'` / `'unknown'`),
@@ -167,6 +153,147 @@ layer: `name`, `layer_type`, `lrf_epsilon`, `prunable`, `size_kb`), and
 
 `load_from_registry()` returns a `RegistryResult`: `model`, `train_loader`,
 `test_loader`, `num_classes`, `model_name`, `dataset_name`.
+
+---
+
+## Search graphs
+
+`compress()` draws the two hyperparameter searches for you — an **epsilon landscape**
+for the LRF epsilon search and a **pruning search** graph for the pruning-ratio
+search — and hands back the file paths. There is nothing extra to call.
+
+### Getting them from `compress()`
+
+```python
+import os
+from sigularty import load_from_registry, compress
+
+os.makedirs('runs', exist_ok=True)           # the folder must exist
+
+r = load_from_registry('resnet18', device='cuda')
+
+result = compress(
+    r.model, r.train_loader,
+    test_loader=r.test_loader,
+    num_classes=r.num_classes,
+    use_lrf=True,     find_optimal_epsilon=True,   # -> epsilon graph
+    use_pruning=True, find_optimal_pruning=True,   # -> pruning graph
+    epsilon_landscape_path='runs/epsilon.png',     # optional; default 'epsilon_landscape.png'
+    pruning_search_path='runs/pruning.png',        # optional; default 'pruning_search.png'
+)
+
+print(result.epsilon_landscape_path)   # absolute path of the PNG, or None
+print(result.pruning_search_path)
+
+# In a notebook:
+from IPython.display import Image, display
+display(Image(result.pruning_search_path))
+```
+
+| Graph | Drawn when | File argument | Path on the result |
+|---|---|---|---|
+| Epsilon landscape | `find_optimal_epsilon=True`, `use_lrf=True`, `save_report=True`, and the search evaluated at least one epsilon | `epsilon_landscape_path` | `result.epsilon_landscape_path` |
+| Pruning search | `find_optimal_pruning=True`, `use_pruning=True`, `save_report=True`, and the search evaluated at least one config | `pruning_search_path` | `result.pruning_search_path` |
+
+Each graph is saved right after its search finishes, before the pipeline runs, so the
+file is on disk even if a later stage fails. A search that finds nothing viable is
+still drawn — that is when the graph is most useful. A path is `None` when that
+search didn't run, `save_report=False`, or there was nothing to plot. A graph that
+can't be written (say, the folder doesn't exist) only prints a warning; it never
+stops the run.
+
+### Reading the epsilon landscape
+
+Three panels. CQI `1.0` means no better than the original model.
+
+1. **CQI landscape** (top, full width) — every epsilon the search evaluated, on one
+   curve. The five **anchors** (blue circles) sample the whole range; the
+   **refinement evaluations** (orange diamonds, numbered in the order they ran) home
+   in on the best anchor. A dashed line joins all of them in epsilon order — that
+   line is the landscape — the epsilon range the refinement covered is shaded, and a
+   red star marks the epsilon the search chose.
+2. **Accuracy vs size** — accuracy (green) and size (red, dashed) at every evaluated
+   epsilon; the grey line marks the chosen epsilon. Latency, the third CQI factor, is
+   not drawn.
+3. **Top 3 candidates** — the best three epsilons overall, with accuracy, size, and
+   CQI.
+
+### Reading the pruning search
+
+Four panels.
+
+1. **CQI vs pruning ratio** — the ratio anchors (circles) and the ternary refinement
+   points (orange diamonds, numbered in the order they ran), all at your
+   `pruning_max_ratio`. The red dashed line marks the chosen ratio.
+2. **Ratio trials: accuracy vs size** — the same points as accuracy (green) and size
+   (red, dashed). The green band is your `accuracy_drop_threshold` budget: a config
+   below it is outside the budget and won't be chosen (if none is within budget,
+   pruning is disabled for the run). If every trial has the same size, the trials
+   didn't differ from each other and the search had nothing to choose between.
+3. **Max-ratio grid** — accuracy and size as the per-group cap `max_pruning_ratio`
+   varies, at the single pruning ratio the grid was run at.
+4. **Top candidates** — up to five configs over the whole search, ranked the way the
+   final selection ranks them: within the accuracy budget first, then by CQI. A ★
+   marks the config the search chose; each row gives accuracy, size, and true CQI.
+   The title says when no config was within budget.
+
+### Off-scale trials
+
+Past the accuracy budget CQI falls away exponentially (see "CQI scoring" below), so a
+single over-compressed trial can score `-1e8`, `-1e40`, or lower — which would flatten
+every other point on the plot. Those trials are **pinned to the bottom of the axis**,
+drawn as red-edged triangles, and the legend gives their true CQI (or the range). The
+dashed line through the epsilon landscape is a plain polyline over the pinned values,
+so it never interpolates across such a cliff.
+
+### Re-drawing from your own search results
+
+The graphs are plain functions of what the searches return, so you can re-draw them,
+or draw searches you ran yourself:
+
+```python
+from sigularty import plot_epsilon_landscape, plot_pruning_search
+from sigularty.optimization import find_optimal_epsilon_smart, find_optimal_pruning_params
+
+best_eps, eps_results, eps_history = find_optimal_epsilon_smart(
+    model=model, test_loader=test_loader, device='cuda',
+    baseline_accuracy=77.4, baseline_size=327.6,
+    accuracy_drop_threshold=10.0,
+)
+plot_epsilon_landscape(
+    eps_results, eps_history, best_eps,
+    baseline_accuracy=77.4, baseline_size_mb=327.6,
+    save_path='eps.png',
+)
+
+best_cfg, prune_results, prune_history = find_optimal_pruning_params(
+    model=model, dataloader=train_loader, test_loader=test_loader, device='cuda',
+    baseline_accuracy=77.4, baseline_size=327.6,
+    num_classes=100, accuracy_drop_threshold=10.0,
+)
+plot_pruning_search(
+    prune_results, prune_history, best_cfg,
+    baseline_accuracy=77.4, baseline_size_mb=327.6,
+    accuracy_drop_threshold=10.0,           # draws the budget band
+    save_path='prune.png',
+)
+```
+
+Both functions also take `show_in_notebook=True` (display inline after saving).
+`plot_pruning_search` returns `None`, and writes nothing, if the results hold no
+evaluated configuration.
+
+### Good to know
+
+- Each graph plots **every trial in the search's cache file**
+  (`.sigularty_cache/…`), including trials from earlier runs of the same model.
+  Delete the cache to see only the current run.
+- Epsilon graphs drawn by releases up to and including 1.1.3 never showed the
+  refinement evaluations (their refinement panel always said the search had converged
+  on the anchors). Re-run to get them — they are part of the single landscape panel
+  now.
+- `python main.py` draws the epsilon landscape only; the pruning-search graph comes
+  from `compress()`.
 
 ---
 
@@ -277,8 +404,7 @@ runs before `test_loader` is resolved via auto-split — pretrain trains on
 | `epsilon_cache_path` | `None` | Override the auto-derived per-model cache file for the epsilon search. `None` = `.sigularty_cache/epsilon_<model>.json`. |
 | `pruning_cache_path` | `None` | Override the auto-derived per-model cache file for the pruning search. `None` = `.sigularty_cache/pruning_<model>.json`. |
 
-When a search runs, its graph is saved too — see "Search graphs" under *What
-`compress()` returns*.
+When a search runs, its graph is saved too — see [Search graphs](#search-graphs).
 
 **Accuracy-drop gating is always active.** Structured Pruning, Low-Rank
 Factorization, Weight Clustering, GPTQ, standard Quantization, and the
