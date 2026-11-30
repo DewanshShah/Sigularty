@@ -11,7 +11,7 @@ you already know what pruning, quantization, distillation, BN fusion, etc. are.
 
 For installation and learning the "sigularty" package refer to it's [PyPI page](https://pypi.org/project/sigularty/)
 
-Here are compression results on some models (The results are achieved by the algorithm itself, no human fine-tuning was involved): 
+Here are compression results on some models (The results are achieved by the algorithm itself, no human fine-tuning was involved, they are also not perfectly replicable as previous versions may to be used): 
 
 Constants used for each one (Better results can be achieved by using a better learning rate): `train_sample = 3000, accuracy_drop_threshold = 10`
 
@@ -570,7 +570,10 @@ renderers (they never run a model or a search), and take what the search returne
 2. Accuracy and size vs pruning ratio (same points), with the
    `ACCURACY_DROP_THRESHOLD` budget shaded green.
 3. Accuracy and size across the `max_pruning_ratio` grid, at the single pruning ratio
-   the grid ran at.
+   the grid ran at. A dash-dot line marks where CQI crosses 1.0 and the caps with
+   CQI < 1 are shaded red: a cap can sit inside the green accuracy budget and still
+   be worse than the original overall. CQI is only known at the grid caps, so the
+   line is drawn halfway between the two caps where it flips.
 4. Top 5 candidates over the entire search, ranked the way the final selection ranks
    them (within the budget first, then by score). A star marks the chosen
    configuration; each label gives accuracy, size, and the true score.

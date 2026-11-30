@@ -2078,7 +2078,8 @@ def plot_epsilon_landscape(
 
     Three panels: every evaluated epsilon on one CQI curve (the anchors plus the
     numbered ternary-search refinement evaluations, joined in epsilon order),
-    accuracy vs size across them, and the top 3 candidate epsilons.
+    accuracy vs size across them, and the top 3 candidate epsilons. The epsilon
+    axis always spans the whole 0-1 range, whatever was evaluated.
 
     compress() calls this automatically after the epsilon search when
     find_optimal_epsilon=True and save_report=True (the path comes back as
@@ -2147,8 +2148,8 @@ def plot_pruning_search(
 
     Four panels: CQI vs global pruning ratio (anchors + ternary refinement),
     accuracy and size vs ratio with the accuracy budget shaded, accuracy and
-    size across the max-ratio grid, and the top candidates over the whole
-    search. Trials whose CQI is far below zero (the accuracy barrier falls
+    size across the max-ratio grid (with the CQI = 1 boundary marked), and the
+    top candidates over the whole search. Trials whose CQI is far below zero (the accuracy barrier falls
     away exponentially past the budget) are pinned to the axis floor and
     flagged with their true value rather than flattening the rest of the plot.
 

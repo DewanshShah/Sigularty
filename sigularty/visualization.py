@@ -297,6 +297,10 @@ def plot_epsilon_landscape(
       3 (bottom-right)    — Top 3 candidates by CQI, annotated with accuracy,
                             size and score.
 
+    Panels 1 and 2 always span the whole epsilon range, 0 to 1, whatever was
+    evaluated — nothing is zoomed to the data, so a search that only sampled
+    0.5-0.7 is drawn as exactly that.
+
     Releases up to 1.1.3 drew the anchors and the refinement path as two
     separate panels that plotted the same quantity (CQI against epsilon) at two
     zoom levels, and drew no line through the points.  They are one panel now.
@@ -505,6 +509,16 @@ def plot_epsilon_landscape(
     # Legend on the twin (top) axis so it is drawn above both lines.
     ax2_r.legend(handles=handles, loc='lower right', fontsize=8, framealpha=0.85)
 
+    # The x-axis ALWAYS spans the whole epsilon range — nothing is zoomed to the
+    # data.  Epsilon is a rank ratio in (0, 1], so a search that only sampled
+    # 0.5-0.7 is drawn as exactly that instead of being stretched to fill the
+    # panel.  (Widened only if a point ever falls outside, so none is clipped.)
+    x_lo = min([0.0] + xs) - 0.02
+    x_hi = max([1.0] + xs) + 0.02
+    for _ax in (ax1, ax2):
+        _ax.set_xlim(x_lo, x_hi)
+        _ax.set_xticks(np.arange(0.0, 1.0001, 0.1))
+
     # =========================================================================
     # PANEL 3 — Top 3 Candidates (horizontal bar chart, best at top)
     # =========================================================================
@@ -607,7 +621,12 @@ def plot_pruning_search(
       2 (top-right)    — Accuracy and size vs pruning ratio (same points), with
                          the accuracy-drop budget shaded.
       3 (bottom-left)  — Accuracy and size vs max_pruning_ratio, at the single
-                         pruning ratio the max-ratio grid was run at.
+                         pruning ratio the max-ratio grid was run at.  A dash-dot
+                         line marks where CQI crosses 1.0 and the caps with
+                         CQI < 1 are shaded: a cap can sit inside the accuracy
+                         budget and still be worse than the original overall.
+                         CQI is only known at the grid caps, so the line is
+                         drawn halfway between the two caps where it flips.
       4 (bottom-right) — Top 5 candidates over the whole search, ranked the way
                          the final selection ranks them (within the accuracy
                          budget first, then by score).  A star marks the
@@ -717,7 +736,8 @@ def plot_pruning_search(
     def _merged_legend(ax, ax_r, loc):
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax_r.get_legend_handles_labels()
-        ax.legend(h1 + h2, l1 + l2, loc=loc, fontsize=8)
+        # Drawn on the twin (top) axis so neither curve can run across the legend.
+        ax_r.legend(h1 + h2, l1 + l2, loc=loc, fontsize=8, framealpha=0.85)
 
     # =========================================================================
     # PANEL 1 — CQI vs global pruning ratio
@@ -805,6 +825,38 @@ def plot_pruning_search(
         if opt_max is not None and opt_ratio is not None:
             ax3.axvline(opt_max, color='grey', linestyle='--', linewidth=1.5,
                         alpha=0.6, label=f'Optimal max_ratio={opt_max:.2f}')
+
+        # ── Where CQI crosses 1.0 along the cap axis ──────────────────────────
+        # The two curves are accuracy and size.  A cap can sit inside the green
+        # accuracy band, shrink the model, and STILL be worse than the original
+        # overall (CQI < 1: size, latency and output drift all enter it) —
+        # which neither curve shows.  CQI is only known at the grid caps, so the
+        # boundary is drawn halfway between the two neighbouring caps where it
+        # flips from >= 1 to < 1 (or back), and every cap with CQI < 1 is shaded.
+        _xl     = ax3.get_xlim()                 # keep the axis range exactly as it was
+        gbad    = [e['score'] < 1.0 for e in grid_pts]
+        edges   = [_xl[0]] + [(gx[i] + gx[i + 1]) / 2 for i in range(len(gx) - 1)] + [_xl[1]]
+        i = 0
+        first_run = True
+        while i < len(gx):
+            if gbad[i]:
+                j = i
+                while j + 1 < len(gx) and gbad[j + 1]:
+                    j += 1
+                ax3.axvspan(edges[i], edges[j + 1], color=RED, alpha=0.10, linewidth=0,
+                            label='CQI < 1 (worse than the original)' if first_run else None)
+                first_run = False
+                i = j + 1
+            else:
+                i += 1
+        flips = [edges[i + 1] for i in range(len(gx) - 1) if gbad[i] != gbad[i + 1]]
+        for k, xf in enumerate(flips):
+            ax3.axvline(xf, color=DARK, linestyle='-.', linewidth=1.8, alpha=0.9,
+                        label='CQI = 1 (between grid caps)' if k == 0 else None)
+        if not any(gbad):
+            ax3.plot([], [], ' ', label='CQI ≥ 1 at every cap')   # text-only legend entry
+        ax3.set_xlim(_xl)
+
         ax3.set_xlabel('max_pruning_ratio (per-group cap)', fontweight='bold')
         ax3.set_ylabel('Accuracy (%)', color=GREEN, fontweight='bold')
         ax3_r.set_ylabel('Size (MB)', color=RED, fontweight='bold')

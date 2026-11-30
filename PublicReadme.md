@@ -218,6 +218,10 @@ Three panels. CQI `1.0` means no better than the original model.
 3. **Top 3 candidates** — the best three epsilons overall, with accuracy, size, and
    CQI.
 
+Panels 1 and 2 always span the whole epsilon range, 0 to 1, whatever was evaluated.
+Nothing is zoomed to the data, so a search that only sampled 0.5–0.7 is drawn as
+exactly that.
+
 ### Reading the pruning search
 
 Four panels.
@@ -231,7 +235,11 @@ Four panels.
    pruning is disabled for the run). If every trial has the same size, the trials
    didn't differ from each other and the search had nothing to choose between.
 3. **Max-ratio grid** — accuracy and size as the per-group cap `max_pruning_ratio`
-   varies, at the single pruning ratio the grid was run at.
+   varies, at the single pruning ratio the grid was run at. The dash-dot line marks
+   where CQI crosses `1.0`, and caps with CQI below 1 are shaded red: a cap can sit
+   inside the green accuracy band and still be worse than the original overall. CQI
+   is only known at the grid caps, so the line is drawn halfway between the two caps
+   where it flips. If CQI is at or above 1 at every cap, the legend says so instead.
 4. **Top candidates** — up to five configs over the whole search, ranked the way the
    final selection ranks them: within the accuracy budget first, then by CQI. A ★
    marks the config the search chose; each row gives accuracy, size, and true CQI.
